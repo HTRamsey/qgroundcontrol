@@ -182,8 +182,10 @@ struct Fixture
         QCOMPARE(receiver.model.modes, std::vector<uint32_t>({0}));
         QCOMPARE(receiver.model.starts, 0);
         QVERIFY(receiver.model.surveyPolls > 1 && receiver.model.surveyPolls <= 31);
-        QCOMPARE_GE(receiver.clock.nowUs() - receiver.model.disabledAt, 3000000);
-        QVERIFY(receiver.clock.nowUs() - receiver.model.disabledAt < 3300000);
+        const auto waited = std::chrono::microseconds(receiver.clock.nowUs() - receiver.model.disabledAt);
+        constexpr auto timeout = UBX::Plan::GNSS_RESTART_SETTLE + UBX::Plan::SURVEY_STOP_TIMEOUT;
+        QCOMPARE_GE(waited, timeout);
+        QCOMPARE_LT(waited, timeout + 300ms);
         QCOMPARE(receiver.log.count<GPSSurveyReport>(), 0);
         QCOMPARE(receiver.model.rtcmEnables, 0);
     }
@@ -1248,6 +1250,15 @@ void slowLegacyRTCMActivation(GPSTestClock& clock)
 /// survey restarts.
 void surveyStopPollFailures(GPSTestClock& clock)
 {
+    const QByteArray restart("\xb5\x62\x06\x04", 4);
+    {
+        ProfileBench bench(clock);
+        bench.receiver.faults.rules.push_back(afterCommand(restart, [](ScriptedReceiver& link) { link.cancel(); }));
+        QVERIFY(!bench.configure());
+        QCOMPARE(bench.runtime.error(), GPSProtocolError::Cancelled);
+        QCOMPARE(bench.receiver.model.surveyPolls, 0u);
+        QCOMPARE(bench.receiver.model.starts, 0u);
+    }
     const QByteArray poll("\xb5\x62\x01\x3b", 4);
     for (const bool writeFails : {true, false}) {
         clock.reset();
