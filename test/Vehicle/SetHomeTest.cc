@@ -199,9 +199,9 @@ void SetHomeTest::_earlyHomeCommand_data()
     QTest::addColumn<bool>("homeBeforeAck");
     QTest::addColumn<bool>("retry");
     QTest::newRow("failed-before-origin") << int(MAV_RESULT_FAILED) << false << true;
-    QTest::newRow("home-before-rejection") << int(MAV_RESULT_TEMPORARILY_REJECTED) << true << true;
+    QTest::newRow("home-and-new-fix-before-rejection") << int(MAV_RESULT_TEMPORARILY_REJECTED) << true << true;
     QTest::newRow("accepted") << int(MAV_RESULT_ACCEPTED) << false << false;
-    QTest::newRow("home-before-acceptance") << int(MAV_RESULT_ACCEPTED) << true << false;
+    QTest::newRow("home-and-new-fix-before-acceptance") << int(MAV_RESULT_ACCEPTED) << true << false;
     QTest::newRow("denied") << int(MAV_RESULT_DENIED) << false << false;
 }
 
@@ -234,6 +234,12 @@ void SetHomeTest::_earlyHomeCommand()
     QGeoCoordinate home(47, 8, 500);
     if (homeBeforeAck) {
         vehicle()->_setHomePosition(home);
+        // A second fix must not queue a duplicate or lose the latest position for a retry.
+        QSignalSpy results(vehicle(), &Vehicle::mavCommandResult);
+        fix.setCoordinate(QGeoCoordinate(47.2, 8.2, 530));
+        source.publish(fix);
+        QCOMPARE(positioning->gcsPosition(), fix.coordinate());
+        QVERIFY(results.isEmpty());
     }
     QVERIFY(sent.isEmpty());
     mockLink()->sendUnexpectedCommandAck(MAV_CMD_DO_SET_HOME, static_cast<MAV_RESULT>(result));
@@ -243,13 +249,20 @@ void SetHomeTest::_earlyHomeCommand()
     }
     QCOMPARE(sent.size(), retry ? 1 : 0);
     if (retry) {
-        _verifySetHomeCommandInt(fix.coordinate(), 525);
+        _verifySetHomeCommandInt(fix.coordinate(), fix.coordinate().altitude());
         QVERIFY_TRUE_WAIT(!vehicle()->isMavCommandPending(vehicle()->defaultComponentId(), MAV_CMD_DO_SET_HOME), TestTimeout::mediumMs());
     }
     sent.clear();
     home.setAltitude(501);
     vehicle()->_setHomePosition(home);
     QVERIFY(sent.isEmpty());
+    if (homeBeforeAck) {
+        mockLink()->clearReceivedMavCommandCounts();
+        fix.setCoordinate(QGeoCoordinate(47.3, 8.3, 535));
+        source.publish(fix);
+        _verifySetHomeCommandInt(fix.coordinate(), fix.coordinate().altitude());
+        QCOMPARE(mockLink()->receivedMavCommandCount(MAV_CMD_DO_SET_HOME), 1);
+    }
 }
 
 void SetHomeTest::_cancelDeferredHome_data()

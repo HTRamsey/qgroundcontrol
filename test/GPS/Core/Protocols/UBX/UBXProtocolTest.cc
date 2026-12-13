@@ -1246,36 +1246,32 @@ void slowLegacyRTCMActivation(GPSTestClock& clock)
     }
 }
 
-/// A survey-stop poll that cannot be written, or whose reply wait is cancelled, ends the configuration before the
-/// survey restarts.
+/// A failed write or cancellation during the GNSS restart or stop poll must not start a survey.
 void surveyStopPollFailures(GPSTestClock& clock)
 {
     const QByteArray restart("\xb5\x62\x06\x04", 4);
-    {
-        ProfileBench bench(clock);
-        bench.receiver.faults.rules.push_back(afterCommand(restart, [](ScriptedReceiver& link) { link.cancel(); }));
-        QVERIFY(!bench.configure());
-        QCOMPARE(bench.runtime.error(), GPSProtocolError::Cancelled);
-        QCOMPARE(bench.receiver.model.surveyPolls, 0u);
-        QCOMPARE(bench.receiver.model.starts, 0u);
-    }
     const QByteArray poll("\xb5\x62\x01\x3b", 4);
-    for (const bool writeFails : {true, false}) {
-        clock.reset();
-        ProfileBench bench(clock);
-        if (writeFails) {
-            bench.receiver.faults.rules.push_back(GPSTest::writeFails(poll, [](const QByteArray&) { return GPSWriteResult{GPSWriteStatus::Error}; }));
-        } else {
-            bench.receiver.faults.rules.push_back(afterCommand(poll, [](ScriptedReceiver& link) { link.cancel(); }));
-        }
-        QVERIFY(!bench.configure());
-        QCOMPARE(bench.receiver.model.starts, 0);
-        QCOMPARE(bench.receiver.log.commands.back().command, QByteArray("UBX-NAV-SVIN stopped"));
-        if (writeFails) {
-            QCOMPARE(bench.runtime.error(), GPSProtocolError::Transport);
-            QCOMPARE(bench.runtime.errorDetail(), QStringLiteral("Could not write 'UBX-NAV-SVIN stopped' to the u-blox receiver"));
-        } else {
-            QCOMPARE(bench.runtime.error(), GPSProtocolError::Cancelled);
+    for (const auto& prefix : {restart, poll}) {
+        const QByteArray command = prefix == restart ? "UBX-CFG-RST GNSS hot start" : "UBX-NAV-SVIN stopped";
+        for (const bool failWrite : {true, false}) {
+            clock.reset();
+            ProfileBench bench(clock);
+            if (failWrite) {
+                bench.receiver.faults.rules.push_back(writeFails(prefix, [](const QByteArray&) { return GPSWriteResult{GPSWriteStatus::Error}; }));
+            } else {
+                bench.receiver.faults.rules.push_back(afterCommand(prefix, [](ScriptedReceiver& link) { link.cancel(); }));
+            }
+            QVERIFY(!bench.configure());
+            QCOMPARE(bench.runtime.error(), failWrite ? GPSProtocolError::Transport : GPSProtocolError::Cancelled);
+            QCOMPARE(bench.receiver.model.starts, 0u);
+            if (prefix == restart) {
+                QCOMPARE(bench.receiver.model.surveyPolls, 0u);
+            }
+            QVERIFY(!bench.receiver.log.commands.empty());
+            QCOMPARE(bench.receiver.log.commands.back().command, command);
+            if (failWrite) {
+                QCOMPARE(bench.runtime.errorDetail(), QStringLiteral("Could not write '%1' to the u-blox receiver").arg(QString::fromLatin1(command)));
+            }
         }
     }
 }
@@ -1626,24 +1622,22 @@ void UBXProtocolTest::_surveyStop_data()
 {
     QTest::addColumn<QList<SurveyReply>>("replies");
     QTest::addColumn<int>("polls");
-    QTest::addColumn<int>("startDelayUs");
-    QTest::newRow("already-stopped") << QList<SurveyReply>{} << 1 << 0;
-    QTest::newRow("silent-then-stopped") << QList{SurveyReply::Silent, SurveyReply::Stopped} << 2 << 0;
-    QTest::newRow("delayed-stop") << QList{SurveyReply::Active, SurveyReply::Active, SurveyReply::Stopped} << 3 << 200000;
-    QTest::newRow("completed-survey-is-not-stopped") << QList{SurveyReply::Valid, SurveyReply::Stopped} << 2 << 0;
-    QTest::newRow("bad-checksum-is-not-confirmation") << QList{SurveyReply::BadChecksum, SurveyReply::Stopped} << 2 << 0;
-    QTest::newRow("bad-length-is-not-confirmation") << QList{SurveyReply::BadLength, SurveyReply::Stopped} << 2 << 0;
+    QTest::newRow("already-stopped") << QList<SurveyReply>{} << 1;
+    QTest::newRow("silent-then-stopped") << QList{SurveyReply::Silent, SurveyReply::Stopped} << 2;
+    QTest::newRow("delayed-stop") << QList{SurveyReply::Active, SurveyReply::Active, SurveyReply::Stopped} << 3;
+    QTest::newRow("completed-survey-is-not-stopped") << QList{SurveyReply::Valid, SurveyReply::Stopped} << 2;
+    QTest::newRow("bad-checksum-is-not-confirmation") << QList{SurveyReply::BadChecksum, SurveyReply::Stopped} << 2;
+    QTest::newRow("bad-length-is-not-confirmation") << QList{SurveyReply::BadLength, SurveyReply::Stopped} << 2;
     // Zero polls: the stop is never confirmed, and configuration times out.
-    QTest::newRow("active-timeout") << QList{SurveyReply::Active} << 0 << 0;
-    QTest::newRow("valid-timeout") << QList{SurveyReply::Valid} << 0 << 0;
-    QTest::newRow("silent-timeout") << QList{SurveyReply::Silent} << 0 << 0;
+    QTest::newRow("active-timeout") << QList{SurveyReply::Active} << 0;
+    QTest::newRow("valid-timeout") << QList{SurveyReply::Valid} << 0;
+    QTest::newRow("silent-timeout") << QList{SurveyReply::Silent} << 0;
 }
 
 void UBXProtocolTest::_surveyStop()
 {
     QFETCH(QList<SurveyReply>, replies);
     QFETCH(int, polls);
-    QFETCH(int, startDelayUs);
     const QTest::ThrowOnFailEnabler endRowOnFailure;
     GPSTestClock clock;
     Fixture f(clock);
@@ -1652,9 +1646,9 @@ void UBXProtocolTest::_surveyStop()
     }
     if (polls > 0) {
         f.success(static_cast<unsigned>(polls));
-        if (startDelayUs > 0) {
-            QCOMPARE_GE(f.receiver.model.startedAt - f.receiver.model.disabledAt, static_cast<uint64_t>(startDelayUs));
-        }
+        QVERIFY(f.receiver.model.gnssRestartedAt);
+        const auto elapsed = std::chrono::microseconds(f.receiver.model.startedAt - *f.receiver.model.gnssRestartedAt);
+        QCOMPARE_GE(elapsed, UBX::Plan::GNSS_RESTART_SETTLE + (polls - 1) * UBX::Plan::SURVEY_STOP_POLL);
     } else {
         f.timeout();
     }
