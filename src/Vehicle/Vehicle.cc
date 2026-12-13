@@ -237,6 +237,8 @@ void Vehicle::_commonInit(LinkInterface* link)
         connect(positionManager, &PositionManager::gcsPositionChanged, this, &Vehicle::_updateHomepoint);
         // A stationary GCS can already have a fix when the vehicle first reports its position.
         connect(this, &Vehicle::coordinateChanged, this, &Vehicle::_updateHomepoint, Qt::SingleShotConnection);
+        connect(this, &Vehicle::capabilitiesKnownChanged, this, &Vehicle::_resumeHomepointUpdate);
+        connect(this, &Vehicle::initialConnectComplete, this, &Vehicle::_resumeHomepointUpdate);
         connect(this, &Vehicle::homePositionChanged, this, &Vehicle::_resumeHomepointUpdate);
         connect(this, &Vehicle::mavCommandResult, this, &Vehicle::_homepointCommandResult);
         connect(SettingsManager::instance()->flyViewSettings()->updateHomePosition(), &Fact::rawValueChanged, this, [this] { _gcsHomeUpdate = GcsHomeUpdate::Idle; });
@@ -2794,6 +2796,11 @@ void Vehicle::_updateHomepoint()
     if (isMavCommandPending(defaultComponentId(), MAV_CMD_DO_SET_HOME)) {
         return;
     }
+    // Unknown capabilities do not imply COMMAND_LONG. Some links skip negotiation entirely.
+    if (!capabilitiesKnown() && !isInitialConnectComplete()) {
+        _gcsHomeUpdate = GcsHomeUpdate::WaitingForCapabilities;
+        return;
+    }
     // MAV_CMD_DO_SET_HOME requires MSL. Without it, move home horizontally only.
     const double homeAltitude = _homePosition.altitude();
     const float altitude = static_cast<float>(observation->altitudeMslMeters().value_or(homeAltitude));
@@ -2815,7 +2822,7 @@ void Vehicle::_updateHomepoint()
 
 void Vehicle::_resumeHomepointUpdate()
 {
-    if (_gcsHomeUpdate == GcsHomeUpdate::WaitingForHome && qIsFinite(_homePosition.altitude())) {
+    if (_gcsHomeUpdate == GcsHomeUpdate::WaitingForCapabilities || (_gcsHomeUpdate == GcsHomeUpdate::WaitingForHome && qIsFinite(_homePosition.altitude()))) {
         // Consume the request before sending: the command itself can produce another HOME_POSITION.
         _gcsHomeUpdate = GcsHomeUpdate::Idle;
         _updateHomepoint();

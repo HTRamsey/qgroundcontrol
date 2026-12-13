@@ -18,6 +18,7 @@ private slots:
     void _setHomeHereSendsCommandInt();
     void _gcsPositionUpdate_data();
     void _gcsPositionUpdate();
+    void _gcsFixBeforeVehicle_data();
     void _gcsFixBeforeVehicle();
     void _earlyHomeCommand_data();
     void _earlyHomeCommand();

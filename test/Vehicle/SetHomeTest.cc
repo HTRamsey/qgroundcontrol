@@ -1,6 +1,7 @@
 #include "SetHomeTest.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QScopeGuard>
 #include <QtCore/QSignalBlocker>
 #include <QtPositioning/QGeoCoordinate>
@@ -150,23 +151,46 @@ void SetHomeTest::_gcsPositionUpdate()
     }
 }
 
+void SetHomeTest::_gcsFixBeforeVehicle_data()
+{
+    QTest::addColumn<double>("gcsAltitude");
+    QTest::addColumn<bool>("versionLost");
+    QTest::newRow("home-altitude") << qQNaN() << false;
+    QTest::newRow("msl") << 525.0 << false;
+    QTest::newRow("home-before-version-timeout") << qQNaN() << true;
+}
+
 void SetHomeTest::_gcsFixBeforeVehicle()
 {
+    QFETCH(double, gcsAltitude);
+    QFETCH(bool, versionLost);
     TestFixtures::SettingsFixture settings;
     settings.setFactValue(SettingsManager::instance()->flyViewSettings()->updateHomePosition(), true);
     auto* const positioning = GPSManager::instance()->positionManager();
     GPSTest::PositionSource source;
-    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix);
+    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix, false, GPSAltitudeDatum::MeanSeaLevel);
     const auto restore = qScopeGuard([positioning] { positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource); });
-    QGeoPositionInfo fix(QGeoCoordinate(47.1, 8.1), QDateTime::currentDateTimeUtc());
+    QGeoPositionInfo fix(QGeoCoordinate(47.3977419, 8.5455938, gcsAltitude), QDateTime::currentDateTimeUtc());
     fix.setAttribute(QGeoPositionInfo::HorizontalAccuracy, 1);
+    if (qIsFinite(gcsAltitude)) {
+        fix.setAttribute(QGeoPositionInfo::VerticalAccuracy, 1);
+    }
     source.publish(fix);
 
-    _connectMockLinkNoInitialConnectSequence();
+    // Withhold the version so position and home arrive before PX4's assumed capabilities.
+    if (versionLost) {
+        expectLogMessage("Utilities.StateMachine.RetryableRequestMessageState", QtWarningMsg, QRegularExpression("Max retries exhausted"));
+    }
+    _connectMockLink(MAV_AUTOPILOT_PX4, versionLost ? MockConfiguration::FailInitialConnectRequestMessageAutopilotVersionLost : MockConfiguration::FailNone);
     QVERIFY(vehicle());
-    QVERIFY_TRUE_WAIT(mockLink()->receivedMavCommandCount(MAV_CMD_DO_SET_HOME) == 1, TestTimeout::mediumMs());
-    QVERIFY(vehicle()->coordinate().isValid());
-    QVERIFY(qIsFinite(vehicle()->homePosition().altitude()));
+    if (versionLost) {
+        verifyExpectedLogMessage();
+    }
+    QVERIFY(vehicle()->capabilitiesKnown());
+    QVERIFY(vehicle()->capabilityBits() & MAV_PROTOCOL_CAPABILITY_COMMAND_INT);
+    QVERIFY_TRUE_WAIT(qIsFinite(vehicle()->homePosition().altitude()), TestTimeout::mediumMs());
+    _verifySetHomeCommandInt(fix.coordinate(), qIsFinite(gcsAltitude) ? gcsAltitude : vehicle()->homePosition().altitude());
+    QCOMPARE(mockLink()->receivedMavCommandCount(MAV_CMD_DO_SET_HOME), 1);
 }
 
 void SetHomeTest::_earlyHomeCommand_data()

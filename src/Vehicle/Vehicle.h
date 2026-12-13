@@ -966,6 +966,7 @@ private:
     enum class GcsHomeUpdate
     {
         Idle,
+        WaitingForCapabilities,
         WaitingForHome,
         SentBeforeHome,
     };
