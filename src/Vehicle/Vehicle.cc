@@ -233,7 +233,14 @@ void Vehicle::_commonInit(LinkInterface* link)
 
     PositionManager* const positionManager = GPSManager::instance()->positionManager();
     connect(positionManager, &PositionManager::gcsPositionChanged, this, &Vehicle::_updateDistanceHeadingGCS);
-    connect(positionManager, &PositionManager::gcsPositionChanged, this, &Vehicle::_updateHomepoint);
+    if (link) {
+        connect(positionManager, &PositionManager::gcsPositionChanged, this, &Vehicle::_updateHomepoint);
+        // A stationary GCS can already have a fix when the vehicle first reports its position.
+        connect(this, &Vehicle::coordinateChanged, this, &Vehicle::_updateHomepoint, Qt::SingleShotConnection);
+        connect(this, &Vehicle::homePositionChanged, this, &Vehicle::_resumeHomepointUpdate);
+        connect(this, &Vehicle::mavCommandResult, this, &Vehicle::_homepointCommandResult);
+        connect(SettingsManager::instance()->flyViewSettings()->updateHomePosition(), &Fact::rawValueChanged, this, [this] { _gcsHomeUpdate = GcsHomeUpdate::Idle; });
+    }
 
     _missionManager = new MissionManager(this);
     connect(_missionManager, &MissionManager::error, this, &Vehicle::_missionManagerError);
@@ -2776,17 +2783,25 @@ void Vehicle::_updateHomepoint()
     const bool setHomeCmdSupported = firmwarePlugin()->supportedMissionCommands(vehicleClass()).contains(MAV_CMD_DO_SET_HOME);
     const bool updateHomeActivated = SettingsManager::instance()->flyViewSettings()->updateHomePosition()->rawValue().toBool();
     if (!setHomeCmdSupported || !updateHomeActivated || !coordinate().isValid()) {
+        _gcsHomeUpdate = GcsHomeUpdate::Idle;
         return;
     }
     const auto observation = GPSManager::instance()->positionManager()->acceptedObservation();
     if (!observation) {
+        _gcsHomeUpdate = GcsHomeUpdate::Idle;
+        return;
+    }
+    if (isMavCommandPending(defaultComponentId(), MAV_CMD_DO_SET_HOME)) {
         return;
     }
     // MAV_CMD_DO_SET_HOME requires MSL. Without it, move home horizontally only.
-    const float altitude = static_cast<float>(observation->altitudeMslMeters().value_or(homePosition().altitude()));
+    const double homeAltitude = _homePosition.altitude();
+    const float altitude = static_cast<float>(observation->altitudeMslMeters().value_or(homeAltitude));
     if (!qIsFinite(altitude)) {
+        _gcsHomeUpdate = GcsHomeUpdate::WaitingForHome;
         return;
     }
+    _gcsHomeUpdate = qIsFinite(homeAltitude) ? GcsHomeUpdate::Idle : GcsHomeUpdate::SentBeforeHome;
     const QGeoCoordinate gcsPosition = observation->position.coordinate();
     // Zero requests a north heading. Leave yaw unspecified, as for "Set Home Here".
     const float noYaw = static_cast<float>(qQNaN());
@@ -2795,6 +2810,29 @@ void Vehicle::_updateHomepoint()
     } else {
         sendMavCommand(
             defaultComponentId(), MAV_CMD_DO_SET_HOME, false, 0, 0, 0, noYaw, static_cast<float>(gcsPosition.latitude()), static_cast<float>(gcsPosition.longitude()), altitude);
+    }
+}
+
+void Vehicle::_resumeHomepointUpdate()
+{
+    if (_gcsHomeUpdate == GcsHomeUpdate::WaitingForHome && qIsFinite(_homePosition.altitude())) {
+        // Consume the request before sending: the command itself can produce another HOME_POSITION.
+        _gcsHomeUpdate = GcsHomeUpdate::Idle;
+        _updateHomepoint();
+    }
+}
+
+void Vehicle::_homepointCommandResult(quint32, int componentId, int command, int result, int failureCode)
+{
+    if (_gcsHomeUpdate != GcsHomeUpdate::SentBeforeHome || componentId != defaultComponentId() || command != MAV_CMD_DO_SET_HOME ||
+        failureCode == MavCmdResultFailureDuplicateCommand) {
+        return;
+    }
+    _gcsHomeUpdate = GcsHomeUpdate::Idle;
+    // Before the estimator has an origin, even a known MSL altitude can be rejected. Home and ACK can arrive in either order.
+    if (failureCode == MavCmdResultCommandResultOnly && (result == MAV_RESULT_FAILED || result == MAV_RESULT_TEMPORARILY_REJECTED)) {
+        _gcsHomeUpdate = GcsHomeUpdate::WaitingForHome;
+        _resumeHomepointUpdate();
     }
 }
 
@@ -2962,6 +3000,9 @@ void Vehicle::_writeCsvLine()
 
 void Vehicle::doSetHome(const QGeoCoordinate& coord)
 {
+    if (coord.isValid()) {
+        _gcsHomeUpdate = GcsHomeUpdate::Idle;
+    }
     _terrainQueryCoordinator->doSetHomeWithTerrain(coord);
 }
 

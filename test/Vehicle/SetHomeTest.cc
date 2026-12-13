@@ -2,18 +2,32 @@
 
 #include <QtCore/QDateTime>
 #include <QtCore/QScopeGuard>
+#include <QtCore/QSignalBlocker>
 #include <QtPositioning/QGeoCoordinate>
 #include <QtPositioning/QGeoPositionInfo>
 #include <QtTest/QSignalSpy>
 
 #include "BaseClasses/TerrainTest.h"
+#include "Fixtures/RAIIFixtures.h"
 #include "FlyViewSettings.h"
 #include "GPSManager.h"
+#include "ManualScheduler.h"
 #include "MockLink.h"
 #include "PositionManager.h"
 #include "SettingsManager.h"
 #include "Support/GPSTestHelpers.h"
 #include "Vehicle.h"
+
+namespace {
+
+enum class HomeUpdateCancellation
+{
+    Expire,
+    Disable,
+    ManualHome,
+};
+
+}  // namespace
 
 void SetHomeTest::_verifySetHomeCommandInt(const QGeoCoordinate& coord, double amslAltitude)
 {
@@ -113,7 +127,13 @@ void SetHomeTest::_gcsPositionUpdate()
     QVERIFY(positioning->gcsPosition().isValid());
     if (qIsNaN(expectedAltitude)) {
         QVERIFY(sent.isEmpty());
-    } else if (commandInt) {
+        // The stationary GCS has no new coordinate to trigger the update when the first home arrives.
+        home = QGeoCoordinate(47, 8, 500);
+        vehicle()->_setHomePosition(home);
+        QCOMPARE(sent.size(), 1);
+        expectedAltitude = home.altitude();
+    }
+    if (commandInt) {
         _verifySetHomeCommandInt(gcsCoord, expectedAltitude);
     } else {
         QVERIFY_TRUE_WAIT(mockLink()->receivedMavCommandCount(MAV_CMD_DO_SET_HOME) == 1, TestTimeout::mediumMs());
@@ -128,6 +148,130 @@ void SetHomeTest::_gcsPositionUpdate()
         QCOMPARE(command.param6, static_cast<float>(gcsCoord.longitude()));
         QCOMPARE(command.param7, static_cast<float>(expectedAltitude));
     }
+}
+
+void SetHomeTest::_gcsFixBeforeVehicle()
+{
+    TestFixtures::SettingsFixture settings;
+    settings.setFactValue(SettingsManager::instance()->flyViewSettings()->updateHomePosition(), true);
+    auto* const positioning = GPSManager::instance()->positionManager();
+    GPSTest::PositionSource source;
+    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix);
+    const auto restore = qScopeGuard([positioning] { positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource); });
+    QGeoPositionInfo fix(QGeoCoordinate(47.1, 8.1), QDateTime::currentDateTimeUtc());
+    fix.setAttribute(QGeoPositionInfo::HorizontalAccuracy, 1);
+    source.publish(fix);
+
+    _connectMockLinkNoInitialConnectSequence();
+    QVERIFY(vehicle());
+    QVERIFY_TRUE_WAIT(mockLink()->receivedMavCommandCount(MAV_CMD_DO_SET_HOME) == 1, TestTimeout::mediumMs());
+    QVERIFY(vehicle()->coordinate().isValid());
+    QVERIFY(qIsFinite(vehicle()->homePosition().altitude()));
+}
+
+void SetHomeTest::_earlyHomeCommand_data()
+{
+    QTest::addColumn<int>("result");
+    QTest::addColumn<bool>("homeBeforeAck");
+    QTest::addColumn<bool>("retry");
+    QTest::newRow("failed-before-origin") << int(MAV_RESULT_FAILED) << false << true;
+    QTest::newRow("home-before-rejection") << int(MAV_RESULT_TEMPORARILY_REJECTED) << true << true;
+    QTest::newRow("accepted") << int(MAV_RESULT_ACCEPTED) << false << false;
+    QTest::newRow("home-before-acceptance") << int(MAV_RESULT_ACCEPTED) << true << false;
+    QTest::newRow("denied") << int(MAV_RESULT_DENIED) << false << false;
+}
+
+void SetHomeTest::_earlyHomeCommand()
+{
+    QFETCH(int, result);
+    QFETCH(bool, homeBeforeAck);
+    QFETCH(bool, retry);
+    _connectMockLink();
+    QVERIFY(vehicle());
+    QVERIFY_TRUE_WAIT(vehicle()->coordinate().isValid(), TestTimeout::mediumMs());
+    TestFixtures::SettingsFixture settings;
+    settings.setFactValue(SettingsManager::instance()->flyViewSettings()->updateHomePosition(), true);
+    auto* const positioning = GPSManager::instance()->positionManager();
+    GPSTest::PositionSource source;
+    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix, false, GPSAltitudeDatum::MeanSeaLevel);
+    const auto restore = qScopeGuard([positioning] { positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource); });
+    QGeoCoordinate noHome;
+    vehicle()->_setHomePosition(noHome);
+    QGeoPositionInfo fix(QGeoCoordinate(47.1, 8.1, 525), QDateTime::currentDateTimeUtc());
+    fix.setAttribute(QGeoPositionInfo::HorizontalAccuracy, 1);
+    fix.setAttribute(QGeoPositionInfo::VerticalAccuracy, 1);
+    {
+        // Suppress MockLink's automatic response so the ACK and home can arrive in either order.
+        const QSignalBlocker block(mockLink());
+        source.publish(fix);
+    }
+    QVERIFY(vehicle()->isMavCommandPending(vehicle()->defaultComponentId(), MAV_CMD_DO_SET_HOME));
+    QSignalSpy sent(vehicle(), &Vehicle::messagesSentChanged);
+    QGeoCoordinate home(47, 8, 500);
+    if (homeBeforeAck) {
+        vehicle()->_setHomePosition(home);
+    }
+    QVERIFY(sent.isEmpty());
+    mockLink()->sendUnexpectedCommandAck(MAV_CMD_DO_SET_HOME, static_cast<MAV_RESULT>(result));
+    if (!homeBeforeAck) {
+        QVERIFY(sent.isEmpty());
+        vehicle()->_setHomePosition(home);
+    }
+    QCOMPARE(sent.size(), retry ? 1 : 0);
+    if (retry) {
+        _verifySetHomeCommandInt(fix.coordinate(), 525);
+        QVERIFY_TRUE_WAIT(!vehicle()->isMavCommandPending(vehicle()->defaultComponentId(), MAV_CMD_DO_SET_HOME), TestTimeout::mediumMs());
+    }
+    sent.clear();
+    home.setAltitude(501);
+    vehicle()->_setHomePosition(home);
+    QVERIFY(sent.isEmpty());
+}
+
+void SetHomeTest::_cancelDeferredHome_data()
+{
+    QTest::addColumn<HomeUpdateCancellation>("reason");
+    QTest::newRow("expired") << HomeUpdateCancellation::Expire;
+    QTest::newRow("disabled-then-enabled") << HomeUpdateCancellation::Disable;
+    QTest::newRow("manual-home") << HomeUpdateCancellation::ManualHome;
+}
+
+void SetHomeTest::_cancelDeferredHome()
+{
+    QFETCH(HomeUpdateCancellation, reason);
+    _connectMockLink();
+    QVERIFY(vehicle());
+    QVERIFY_TRUE_WAIT(vehicle()->coordinate().isValid(), TestTimeout::mediumMs());
+    TestFixtures::SettingsFixture settings;
+    Fact* const enabled = SettingsManager::instance()->flyViewSettings()->updateHomePosition();
+    settings.setFactValue(enabled, true);
+    ManualScheduler clock;
+    GPSSourceHealth receiver(nullptr, &clock);
+    auto* const positioning = GPSManager::instance()->positionManager();
+    auto registration = positioning->registerReceiver(&receiver);
+    QGeoCoordinate home;
+    vehicle()->_setHomePosition(home);
+    GPSObservation fix;
+    fix.monotonicTimestampUs = clock.nowUs();
+    fix.position = QGeoPositionInfo(QGeoCoordinate(47.1, 8.1), QDateTime::currentDateTimeUtc());
+    fix.position.setAttribute(QGeoPositionInfo::HorizontalAccuracy, 1);
+    receiver.updateObservation(fix);
+    QVERIFY(positioning->acceptedObservation());
+    if (reason == HomeUpdateCancellation::Expire) {
+        QVERIFY(clock.advanceBy(GPSSourceHealth::FRESHNESS_TIMEOUT));
+    } else if (reason == HomeUpdateCancellation::Disable) {
+        enabled->setRawValue(false);
+        enabled->setRawValue(true);
+    } else {
+        const QGeoCoordinate manualHome = UnitTestTerrainData::flat10Region.center();
+        vehicle()->doSetHome(manualHome);
+        _verifySetHomeCommandInt(manualHome, UnitTestTerrainData::Flat10Region::amslElevation);
+        QVERIFY_TRUE_WAIT(!vehicle()->isMavCommandPending(vehicle()->defaultComponentId(), MAV_CMD_DO_SET_HOME), TestTimeout::mediumMs());
+    }
+    QSignalSpy sent(vehicle(), &Vehicle::messagesSentChanged);
+    home = QGeoCoordinate(47, 8, 500);
+    vehicle()->_setHomePosition(home);
+    QVERIFY(sent.isEmpty());
 }
 
 UT_REGISTER_TEST(SetHomeTest, TestLabel::Integration, TestLabel::Vehicle)

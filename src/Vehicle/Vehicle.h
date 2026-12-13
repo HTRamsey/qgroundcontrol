@@ -886,6 +886,8 @@ private:
     void _activeVehicleChanged(Vehicle* newActiveVehicle);
     void _handlePing(LinkInterface* link, mavlink_message_t& message);
     void _handleHomePosition(mavlink_message_t& message);
+    void _resumeHomepointUpdate();
+    void _homepointCommandResult(quint32 vehicleId, int componentId, int command, int result, int failureCode);
     void _handleHeartbeat(mavlink_message_t& message);
     void _handleCurrentMode(mavlink_message_t& message);
     void _handleRCChannels(mavlink_message_t& message);
@@ -960,6 +962,14 @@ private:
     QGeoCoordinate _coordinate;
     QGeoCoordinate _homePosition;
     QGeoCoordinate _armedPosition;
+
+    enum class GcsHomeUpdate
+    {
+        Idle,
+        WaitingForHome,
+        SentBeforeHome,
+    };
+    GcsHomeUpdate _gcsHomeUpdate = GcsHomeUpdate::Idle;
 
     qreal _initialGCSPressure = 0.;
     qreal _initialGCSTemperature = 0.;
