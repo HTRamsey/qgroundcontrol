@@ -2,24 +2,22 @@
 
 #include <QtPositioning/QGeoCoordinate>
 
-#include "BaseClasses/VehicleTest.h"
+#include "BaseClasses/VehicleTestManualConnect.h"
 
-/// Verifies that MAV_CMD_DO_SET_HOME is sent as COMMAND_INT in MAV_FRAME_GLOBAL when the
-/// vehicle advertises MAV_PROTOCOL_CAPABILITY_COMMAND_INT (MockLink does), for both
-/// "Set Home Here" and the GCS-position home update.
-class SetHomeTest : public VehicleTest
+/// Verifies the location and heading sent by "Set Home Here" and automatic GCS home updates.
+class SetHomeTest : public VehicleTestManualConnect
 {
     Q_OBJECT
 
 public:
     explicit SetHomeTest(QObject* parent = nullptr)
-        : VehicleTest(parent)
+        : VehicleTestManualConnect(parent)
     {}
 
 private slots:
     void _setHomeHereSendsCommandInt();
-    void _gcsPositionUpdateSendsCommandInt_data();
-    void _gcsPositionUpdateSendsCommandInt();
+    void _gcsPositionUpdate_data();
+    void _gcsPositionUpdate();
 
 private:
     /// Waits for a DO_SET_HOME COMMAND_INT and checks its frame and location

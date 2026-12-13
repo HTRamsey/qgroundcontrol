@@ -56,6 +56,8 @@ The _Survey-In_ process is a startup procedure required by RTK GPS systems to ge
 The process takes measurements over time, leading to increasing position accuracy.
 When starting a new survey on a u-blox base, _QGroundControl_ restarts GNSS navigation so that measurements from the previous site do not carry over.
 Both of the setting conditions must be met for the Survey-In process to complete.
+A u-blox base may send its position in an RTCM message as soon as the survey completes.
+The satellite observations the rover needs for RTK can take another minute or more to arrive.
 For more information see [RTK GPS](https://docs.px4.io/main/en/gps_compass/rtk_gps.html) (PX4 docs) and [GPS- How it works](http://ardupilot.org/copter/docs/common-gps-how-it-works.html#rtk-corrections) (ArduPilot docs).
 :::
 

@@ -1,5 +1,6 @@
 #include "FollowMeTest.h"
 
+#include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QScopeGuard>
 #include <QtTest/QSignalSpy>
@@ -57,6 +58,7 @@ void FollowMeTest::_motionPolicyReports_data()
     QTest::addColumn<bool>("ardupilot");
     QTest::addColumn<Datum>("datum");
     QTest::newRow("moving") << 2.0 << true << 1.0 << 500.0 << true << false << false << Datum::MeanSeaLevel;
+    QTest::newRow("below-sea-level") << 2.0 << true << 1.0 << -17.5 << true << false << false << Datum::MeanSeaLevel;
     QTest::newRow("moving-after-previous-report") << 2.0 << true << 1.0 << 500.0 << true << true << false << Datum::MeanSeaLevel;
     QTest::newRow("slow") << 0.1 << true << 1.0 << 500.0 << true << false << false << Datum::MeanSeaLevel;
     QTest::newRow("no-course") << 2.0 << false << 1.0 << 500.0 << true << false << false << Datum::MeanSeaLevel;
@@ -177,6 +179,66 @@ void FollowMeTest::_motionPolicyReports()
     sent.clear();
     QVERIFY(QMetaObject::invokeMethod(&follow, "_sendGCSMotionReport", Qt::DirectConnection));
     QVERIFY(sent.isEmpty());
+}
+
+void FollowMeTest::_fallbackAltitudePerVehicle()
+{
+    TestFixtures::SettingsFixture saved;
+    saved.setFactValue(SettingsManager::instance()->appSettings()->followTarget(), 0);
+    _connectMockLink();
+    QVERIFY(vehicle());
+    auto* const vehicles = MultiVehicleManager::instance();
+    expectAppMessage(QRegularExpression(QStringLiteral("Connected to Vehicle [0-9]+")));
+    const QPointer<MockLink> secondLink = MockLink::startPX4MockLink();
+    QVERIFY(secondLink);
+    const auto secondId = secondLink->vehicleId();
+    const auto disconnectSecond = qScopeGuard([secondLink, secondId, vehicles] {
+        if (secondLink) {
+            secondLink->disconnect();
+        }
+        (void) QTest::qWaitFor([vehicles, secondId] { return !vehicles->getVehicleById(secondId); }, TestTimeout::mediumMs());
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(vehicles->getVehicleById(secondId), TestTimeout::longMs());
+    verifyExpectedLogMessage();
+    Vehicle* const second = vehicles->getVehicleById(secondId);
+    QVERIFY(second && second != vehicle());
+    QTRY_VERIFY_WITH_TIMEOUT(second->isInitialConnectComplete(), TestTimeout::longMs());
+
+    auto* const positioning = GPSManager::instance()->positionManager();
+    GPSTest::PositionSource source;
+    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix, false, GPSAltitudeDatum::Ellipsoid);
+    const auto removeSource = qScopeGuard([positioning] { positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource); });
+    QGeoPositionInfo fix(QGeoCoordinate(47, 8, 450), QDateTime::currentDateTimeUtc());
+    fix.setAttribute(QGeoPositionInfo::HorizontalAccuracy, 1);
+    fix.setAttribute(QGeoPositionInfo::VerticalAccuracy, 2);
+    source.publish(fix);
+
+    FollowMe follow;
+    QVERIFY(QMetaObject::invokeMethod(&follow, "_settingsChanged", Qt::DirectConnection, Q_ARG(QVariant, QVariant(1))));
+    QGeoCoordinate firstHome(47, 8, 100);
+    QGeoCoordinate secondHome(47, 8, 300);
+    vehicle()->_setHomePosition(firstHome);
+    second->_setHomePosition(secondHome);
+    QVERIFY(QMetaObject::invokeMethod(&follow, "_sendGCSMotionReport", Qt::DirectConnection));
+    const auto verifyAltitude = [](MockLink* link, float expected) {
+        mavlink_message_t message{};
+        QTRY_VERIFY_WITH_TIMEOUT(link->lastReceivedMavlinkMessage(MAVLINK_MSG_ID_FOLLOW_TARGET, message), TestTimeout::mediumMs());
+        mavlink_follow_target_t report{};
+        mavlink_msg_follow_target_decode(&message, &report);
+        QCOMPARE(report.alt, expected);
+        QCOMPARE(report.position_cov[2], 0.0f);
+    };
+    verifyAltitude(mockLink(), 100.0f);
+    verifyAltitude(secondLink, 300.0f);
+
+    // A missing home suppresses only that vehicle's target.
+    QGeoCoordinate noHome;
+    vehicle()->_setHomePosition(noHome);
+    QSignalSpy firstSent(vehicle(), &Vehicle::messagesSentChanged);
+    QSignalSpy secondSent(second, &Vehicle::messagesSentChanged);
+    QVERIFY(QMetaObject::invokeMethod(&follow, "_sendGCSMotionReport", Qt::DirectConnection));
+    QVERIFY(firstSent.isEmpty());
+    QCOMPARE(secondSent.size(), 1);
 }
 
 UT_REGISTER_TEST(FollowMeTest, TestLabel::Integration, TestLabel::Vehicle)

@@ -2788,11 +2788,13 @@ void Vehicle::_updateHomepoint()
         return;
     }
     const QGeoCoordinate gcsPosition = observation->position.coordinate();
+    // Zero requests a north heading. Leave yaw unspecified, as for "Set Home Here".
+    const float noYaw = static_cast<float>(qQNaN());
     if (capabilityBits() & MAV_PROTOCOL_CAPABILITY_COMMAND_INT) {
-        sendMavCommandInt(defaultComponentId(), MAV_CMD_DO_SET_HOME, MAV_FRAME_GLOBAL, false, 0, 0, 0, 0, gcsPosition.latitude(), gcsPosition.longitude(), altitude);
+        sendMavCommandInt(defaultComponentId(), MAV_CMD_DO_SET_HOME, MAV_FRAME_GLOBAL, false, 0, 0, 0, noYaw, gcsPosition.latitude(), gcsPosition.longitude(), altitude);
     } else {
         sendMavCommand(
-            defaultComponentId(), MAV_CMD_DO_SET_HOME, false, 0, 0, 0, 0, static_cast<float>(gcsPosition.latitude()), static_cast<float>(gcsPosition.longitude()), altitude);
+            defaultComponentId(), MAV_CMD_DO_SET_HOME, false, 0, 0, 0, noYaw, static_cast<float>(gcsPosition.latitude()), static_cast<float>(gcsPosition.longitude()), altitude);
     }
 }
 
