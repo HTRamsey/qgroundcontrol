@@ -2,7 +2,6 @@
 
 #include <QtCore/QDateTime>
 #include <QtCore/QRegularExpression>
-#include <QtCore/QScopeGuard>
 #include <QtCore/QSignalBlocker>
 #include <QtPositioning/QGeoCoordinate>
 #include <QtPositioning/QGeoPositionInfo>
@@ -100,19 +99,11 @@ void SetHomeTest::_gcsPositionUpdate()
     QCOMPARE(bool(vehicle()->capabilityBits() & MAV_PROTOCOL_CAPABILITY_COMMAND_INT), commandInt);
     QVERIFY_TRUE_WAIT(vehicle()->coordinate().isValid(), TestTimeout::mediumMs());
 
-    Fact* const updateHomePosition = SettingsManager::instance()->flyViewSettings()->updateHomePosition();
+    TestFixtures::SettingsFixture settings;
+    settings.setFactValue(SettingsManager::instance()->flyViewSettings()->updateHomePosition(), true);
     auto* const positioning = GPSManager::instance()->positionManager();
     GPSTest::PositionSource source;
-    const QVariant savedUpdateHomePosition = updateHomePosition->rawValue();
-    const auto savedConfiguration = positioning->configuration();
-    const auto restore = qScopeGuard([&]() {
-        updateHomePosition->setRawValue(savedUpdateHomePosition);
-        positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource);
-        positioning->setConfiguration(savedConfiguration);
-    });
-    updateHomePosition->setRawValue(true);
-    positioning->setConfiguration({.sourceMode = PositionManager::SourceMode::InternalOnly});
-    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix, false, datum);
+    const GPSTest::ScopedPositionSource binding(*positioning, source, datum);
 
     QGeoCoordinate home = hasHome ? QGeoCoordinate(47, 8, 500) : QGeoCoordinate();
     vehicle()->_setHomePosition(home);
@@ -168,8 +159,7 @@ void SetHomeTest::_gcsFixBeforeVehicle()
     settings.setFactValue(SettingsManager::instance()->flyViewSettings()->updateHomePosition(), true);
     auto* const positioning = GPSManager::instance()->positionManager();
     GPSTest::PositionSource source;
-    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix, false, GPSAltitudeDatum::MeanSeaLevel);
-    const auto restore = qScopeGuard([positioning] { positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource); });
+    const GPSTest::ScopedPositionSource binding(*positioning, source, GPSAltitudeDatum::MeanSeaLevel);
     QGeoPositionInfo fix(QGeoCoordinate(47.3977419, 8.5455938, gcsAltitude), QDateTime::currentDateTimeUtc());
     fix.setAttribute(QGeoPositionInfo::HorizontalAccuracy, 1);
     if (qIsFinite(gcsAltitude)) {
@@ -217,8 +207,7 @@ void SetHomeTest::_earlyHomeCommand()
     settings.setFactValue(SettingsManager::instance()->flyViewSettings()->updateHomePosition(), true);
     auto* const positioning = GPSManager::instance()->positionManager();
     GPSTest::PositionSource source;
-    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix, false, GPSAltitudeDatum::MeanSeaLevel);
-    const auto restore = qScopeGuard([positioning] { positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource); });
+    const GPSTest::ScopedPositionSource binding(*positioning, source, GPSAltitudeDatum::MeanSeaLevel);
     QGeoCoordinate noHome;
     vehicle()->_setHomePosition(noHome);
     QGeoPositionInfo fix(QGeoCoordinate(47.1, 8.1, 525), QDateTime::currentDateTimeUtc());
@@ -285,7 +274,7 @@ void SetHomeTest::_cancelDeferredHome()
     ManualScheduler clock;
     GPSSourceHealth receiver(nullptr, &clock);
     auto* const positioning = GPSManager::instance()->positionManager();
-    auto registration = positioning->registerReceiver(&receiver);
+    const GPSTest::ScopedPositionSource binding(*positioning, receiver);
     QGeoCoordinate home;
     vehicle()->_setHomePosition(home);
     GPSObservation fix;

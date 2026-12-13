@@ -347,6 +347,30 @@ void PositionManagerTest::_standbyReportsDoNotRepublish()
     QCOMPARE(coordinates.last().first().value<QGeoCoordinate>().latitude(), 47);
 }
 
+void PositionManagerTest::_scopedSourceRestoresSelection()
+{
+    ManualScheduler scheduler;
+    PositionManager service(nullptr, &scheduler);
+    PositionSource device;
+    GPSSourceHealth receiver(nullptr, &scheduler);
+    {
+        const GPSTest::ScopedPositionSource internal(service, device);
+        device.publish(fix(scheduler).position);
+        QCOMPARE(service.selectedSource(), Kind::Internal);
+        {
+            const GPSTest::ScopedPositionSource external(service, receiver, 7);
+            receiver.updateObservation(fix(scheduler, 48, 7));
+            QCOMPARE(service.gcsPosition().latitude(), 48);
+        }
+        QCOMPARE(service.configuration().sourceMode, Mode::InternalOnly);
+        QVERIFY(device.active);
+        QVERIFY(!service.gcsPosition().isValid());
+    }
+    QCOMPARE(service.configuration().sourceMode, Mode::Automatic);
+    QCOMPARE(service.selectedSource(), Kind::None);
+    QVERIFY(!device.active);
+}
+
 void PositionManagerTest::_consumerMaximumAge()
 {
     // How a consumer's age limit combines with source freshness is GPSSourceHealthTest::_maximumAge's; the manager

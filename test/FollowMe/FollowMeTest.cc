@@ -28,8 +28,7 @@ void FollowMeTest::_testFollowMe()
     // Unit tests otherwise have no position for this device.
     auto* positioning = GPSManager::instance()->positionManager();
     GPSTest::PositionSource gcsSource;
-    positioning->setInternalPositionSource(&gcsSource, PositionManager::SourceStatus::WaitingForFix, false, GPSAltitudeDatum::MeanSeaLevel);
-    const auto removeSource = qScopeGuard([positioning]() { positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource); });
+    const GPSTest::ScopedPositionSource binding(*positioning, gcsSource, GPSAltitudeDatum::MeanSeaLevel);
     _connectMockLinkNoInitialConnectSequence();
     MultiVehicleManager* vehicleMgr = MultiVehicleManager::instance();
     Vehicle* vehicle = vehicleMgr->activeVehicle();
@@ -100,12 +99,9 @@ void FollowMeTest::_motionPolicyReports()
     QTRY_VERIFY_WITH_TIMEOUT(vehicle()->homePosition().isValid() && qIsFinite(vehicle()->homePosition().altitude()), TestTimeout::mediumMs());
     const uint32_t messageId = ardupilot ? MAVLINK_MSG_ID_GLOBAL_POSITION_INT : MAVLINK_MSG_ID_FOLLOW_TARGET;
     auto* positioning = GPSManager::instance()->positionManager();
-    const auto savedPositioning = positioning->configuration();
-    const auto restore = qScopeGuard([&]() { positioning->setConfiguration(savedPositioning); });
     ManualScheduler scheduler;
     GPSSourceHealth health(nullptr, &scheduler);
-    auto registration = positioning->registerReceiver(&health, 7);
-    positioning->setConfiguration({.sourceMode = PositionManager::SourceMode::ReceiverOnly});
+    const GPSTest::ScopedPositionSource binding(*positioning, health, 7);
     GPSObservation observation;
     observation.sessionId = 7;
     observation.altitudeDatum = datum;
@@ -206,8 +202,7 @@ void FollowMeTest::_fallbackAltitudePerVehicle()
 
     auto* const positioning = GPSManager::instance()->positionManager();
     GPSTest::PositionSource source;
-    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix, false, GPSAltitudeDatum::Ellipsoid);
-    const auto removeSource = qScopeGuard([positioning] { positioning->setInternalPositionSource(nullptr, PositionManager::SourceStatus::NoSource); });
+    const GPSTest::ScopedPositionSource binding(*positioning, source, GPSAltitudeDatum::Ellipsoid);
     QGeoPositionInfo fix(QGeoCoordinate(47, 8, 450), QDateTime::currentDateTimeUtc());
     fix.setAttribute(QGeoPositionInfo::HorizontalAccuracy, 1);
     fix.setAttribute(QGeoPositionInfo::VerticalAccuracy, 2);
