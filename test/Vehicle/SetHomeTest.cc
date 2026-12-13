@@ -42,10 +42,27 @@ void SetHomeTest::_setHomeHereSendsCommandInt()
     _verifySetHomeCommandInt(homeCoord, UnitTestTerrainData::Flat10Region::amslElevation);
 }
 
+void SetHomeTest::_gcsPositionUpdateSendsCommandInt_data()
+{
+    QTest::addColumn<GPSAltitudeDatum>("datum");
+    QTest::addColumn<double>("verticalAccuracy");
+    QTest::addColumn<bool>("useGcsAltitude");
+    QTest::newRow("mean-sea-level") << GPSAltitudeDatum::MeanSeaLevel << 1.0 << true;
+    QTest::newRow("ellipsoid") << GPSAltitudeDatum::Ellipsoid << 1.0 << false;
+    QTest::newRow("unknown-datum") << GPSAltitudeDatum::Unknown << 1.0 << false;
+    QTest::newRow("inaccurate") << GPSAltitudeDatum::MeanSeaLevel << 11.0 << false;
+    QTest::newRow("horizontal-only") << GPSAltitudeDatum::MeanSeaLevel << qQNaN() << false;
+}
+
 void SetHomeTest::_gcsPositionUpdateSendsCommandInt()
 {
+    QFETCH(GPSAltitudeDatum, datum);
+    QFETCH(double, verticalAccuracy);
+    QFETCH(bool, useGcsAltitude);
     QVERIFY(vehicle());
     QVERIFY_TRUE_WAIT(vehicle()->coordinate().isValid(), TestTimeout::shortMs());
+    QVERIFY_TRUE_WAIT(qIsFinite(vehicle()->homePosition().altitude()), TestTimeout::mediumMs());
+    const double homeAltitude = vehicle()->homePosition().altitude();
 
     Fact* const updateHomePosition = SettingsManager::instance()->flyViewSettings()->updateHomePosition();
     auto* const positioning = GPSManager::instance()->positionManager();
@@ -59,15 +76,17 @@ void SetHomeTest::_gcsPositionUpdateSendsCommandInt()
     });
     updateHomePosition->setRawValue(true);
     positioning->setConfiguration({.sourceMode = PositionManager::SourceMode::InternalOnly});
-    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix);
+    positioning->setInternalPositionSource(&source, PositionManager::SourceStatus::WaitingForFix, false, datum);
 
     mockLink()->clearReceivedMavCommandCounts();
-    const QGeoCoordinate gcsCoord(47.3977419, 8.5455938, 488.0);
+    const QGeoCoordinate gcsCoord(47.3977419, 8.5455938, qIsFinite(verticalAccuracy) ? homeAltitude + 25 : qQNaN());
     QGeoPositionInfo fix(gcsCoord, QDateTime::currentDateTimeUtc());
     fix.setAttribute(QGeoPositionInfo::HorizontalAccuracy, 1);
-    fix.setAttribute(QGeoPositionInfo::VerticalAccuracy, 1);
+    if (qIsFinite(verticalAccuracy)) {
+        fix.setAttribute(QGeoPositionInfo::VerticalAccuracy, verticalAccuracy);
+    }
     source.publish(fix);
-    _verifySetHomeCommandInt(gcsCoord, gcsCoord.altitude());
+    _verifySetHomeCommandInt(gcsCoord, useGcsAltitude ? gcsCoord.altitude() : homeAltitude);
 }
 
 UT_REGISTER_TEST(SetHomeTest, TestLabel::Integration, TestLabel::Vehicle)

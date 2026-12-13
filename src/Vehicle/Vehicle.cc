@@ -2775,17 +2775,24 @@ void Vehicle::_updateHomepoint()
 {
     const bool setHomeCmdSupported = firmwarePlugin()->supportedMissionCommands(vehicleClass()).contains(MAV_CMD_DO_SET_HOME);
     const bool updateHomeActivated = SettingsManager::instance()->flyViewSettings()->updateHomePosition()->rawValue().toBool();
-    if (setHomeCmdSupported && updateHomeActivated) {
-        QGeoCoordinate gcsPosition = GPSManager::instance()->positionManager()->gcsPosition();
-        if (coordinate().isValid() && gcsPosition.isValid()) {
-            if (capabilityBits() & MAV_PROTOCOL_CAPABILITY_COMMAND_INT) {
-                sendMavCommandInt(defaultComponentId(), MAV_CMD_DO_SET_HOME, MAV_FRAME_GLOBAL, false, 0, 0, 0, 0, gcsPosition.latitude(), gcsPosition.longitude(),
-                                  static_cast<float>(gcsPosition.altitude()));
-            } else {
-                sendMavCommand(defaultComponentId(), MAV_CMD_DO_SET_HOME, false, 0, 0, 0, 0, static_cast<float>(gcsPosition.latitude()),
-                               static_cast<float>(gcsPosition.longitude()), static_cast<float>(gcsPosition.altitude()));
-            }
-        }
+    if (!setHomeCmdSupported || !updateHomeActivated || !coordinate().isValid()) {
+        return;
+    }
+    const auto observation = GPSManager::instance()->positionManager()->acceptedObservation();
+    if (!observation) {
+        return;
+    }
+    // MAV_CMD_DO_SET_HOME requires MSL. Without it, move home horizontally only.
+    const float altitude = static_cast<float>(observation->altitudeMslMeters().value_or(homePosition().altitude()));
+    if (!qIsFinite(altitude)) {
+        return;
+    }
+    const QGeoCoordinate gcsPosition = observation->position.coordinate();
+    if (capabilityBits() & MAV_PROTOCOL_CAPABILITY_COMMAND_INT) {
+        sendMavCommandInt(defaultComponentId(), MAV_CMD_DO_SET_HOME, MAV_FRAME_GLOBAL, false, 0, 0, 0, 0, gcsPosition.latitude(), gcsPosition.longitude(), altitude);
+    } else {
+        sendMavCommand(
+            defaultComponentId(), MAV_CMD_DO_SET_HOME, false, 0, 0, 0, 0, static_cast<float>(gcsPosition.latitude()), static_cast<float>(gcsPosition.longitude()), altitude);
     }
 }
 
